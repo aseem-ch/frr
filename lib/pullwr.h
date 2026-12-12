@@ -94,10 +94,8 @@ extern void pullwr_cfg(struct pullwr *pullwr, int64_t max_spin_usec,
  * Bytes that were not consumed are offered again on the next call, possibly
  * from a different buffer address and with more data appended.
  */
-typedef ssize_t (*pullwr_writev_fn)(void *wrarg, const struct iovec *iov,
-				    int iovcnt);
-extern void pullwr_set_writev(struct pullwr *pullwr, pullwr_writev_fn fn,
-			      void *wrarg);
+typedef ssize_t (*pullwr_writev_fn)(void *wrarg, const struct iovec *iov, int iovcnt);
+extern void pullwr_set_writev(struct pullwr *pullwr, pullwr_writev_fn fn, void *wrarg);
 
 extern void pullwr_bump(struct pullwr *pullwr);
 extern void pullwr_write(struct pullwr *pullwr,

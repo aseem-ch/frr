@@ -20,8 +20,8 @@
 DEFINE_MTYPE_STATIC(BMP, BMP_TLS, "BMP TLS session");
 
 /* TLS 1.3 AEAD suites only: the draft rules out integrity-only suites */
-#define BMP_TLS_CIPHERSUITES                                                   \
-	"TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:"                 \
+#define BMP_TLS_CIPHERSUITES                                                                      \
+	"TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:"                                    \
 	"TLS_AES_128_GCM_SHA256"
 
 struct bmp_tls {
@@ -53,25 +53,21 @@ static bool bmp_tls_is_ip(const char *name)
 	struct in6_addr a6;
 	struct in_addr a4;
 
-	return inet_pton(AF_INET, name, &a4) == 1 ||
-	       inet_pton(AF_INET6, name, &a6) == 1;
+	return inet_pton(AF_INET, name, &a4) == 1 || inet_pton(AF_INET6, name, &a6) == 1;
 }
 
-static SSL_CTX *bmp_tls_ctx_new(const struct bmp_tls_config *cfg,
-				enum bmp_tls_role role, char *err,
-				size_t errlen)
+static SSL_CTX *bmp_tls_ctx_new(const struct bmp_tls_config *cfg, enum bmp_tls_role role,
+				char *err, size_t errlen)
 {
 	SSL_CTX *ctx;
 
 	if (!cfg->cert_file || !cfg->key_file || !cfg->ca_file) {
-		snprintf(err, errlen,
-			 "TLS certificate, key and CA file must be configured");
+		snprintf(err, errlen, "TLS certificate, key and CA file must be configured");
 		return NULL;
 	}
 
 	ERR_clear_error();
-	ctx = SSL_CTX_new(role == BMP_TLS_CLIENT ? TLS_client_method()
-						 : TLS_server_method());
+	ctx = SSL_CTX_new(role == BMP_TLS_CLIENT ? TLS_client_method() : TLS_server_method());
 	if (!ctx) {
 		bmp_tls_errstr(err, errlen, "cannot create TLS context");
 		return NULL;
@@ -88,14 +84,12 @@ static SSL_CTX *bmp_tls_ctx_new(const struct bmp_tls_config *cfg,
 		bmp_tls_errstr(err, errlen, "cannot load certificate");
 		goto fail;
 	}
-	if (SSL_CTX_use_PrivateKey_file(ctx, cfg->key_file, SSL_FILETYPE_PEM) !=
-	    1) {
+	if (SSL_CTX_use_PrivateKey_file(ctx, cfg->key_file, SSL_FILETYPE_PEM) != 1) {
 		bmp_tls_errstr(err, errlen, "cannot load private key");
 		goto fail;
 	}
 	if (SSL_CTX_check_private_key(ctx) != 1) {
-		bmp_tls_errstr(err, errlen,
-			       "private key does not match certificate");
+		bmp_tls_errstr(err, errlen, "private key does not match certificate");
 		goto fail;
 	}
 	if (SSL_CTX_load_verify_locations(ctx, cfg->ca_file, NULL) != 1) {
@@ -104,8 +98,7 @@ static SSL_CTX *bmp_tls_ctx_new(const struct bmp_tls_config *cfg,
 	}
 
 	/* mutual authentication is mandatory in both directions */
-	SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT,
-			   NULL);
+	SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, NULL);
 
 	/* a fresh context is built per connection, so resumption could never
 	 * succeed anyway; disabling it also rules out 0-RTT early data
@@ -115,8 +108,7 @@ static SSL_CTX *bmp_tls_ctx_new(const struct bmp_tls_config *cfg,
 	SSL_CTX_set_max_early_data(ctx, 0);
 
 	/* pullwr may retry a short write from a resized buffer */
-	SSL_CTX_set_mode(ctx, SSL_MODE_ENABLE_PARTIAL_WRITE |
-				      SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
+	SSL_CTX_set_mode(ctx, SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
 	return ctx;
 
 fail:
@@ -124,9 +116,8 @@ fail:
 	return NULL;
 }
 
-struct bmp_tls *bmp_tls_new(const struct bmp_tls_config *cfg, int fd,
-			    enum bmp_tls_role role, const char *peer_name,
-			    char *err, size_t errlen)
+struct bmp_tls *bmp_tls_new(const struct bmp_tls_config *cfg, int fd, enum bmp_tls_role role,
+			    const char *peer_name, char *err, size_t errlen)
 {
 	struct bmp_tls *tls;
 	SSL_CTX *ctx;
@@ -153,14 +144,13 @@ struct bmp_tls *bmp_tls_new(const struct bmp_tls_config *cfg, int fd,
 		if (bmp_tls_is_ip(peer_name))
 			ok = X509_VERIFY_PARAM_set1_ip_asc(param, peer_name);
 		else {
-			X509_VERIFY_PARAM_set_hostflags(
-				param, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
+			X509_VERIFY_PARAM_set_hostflags(param,
+							X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
 			ok = SSL_set1_host(ssl, peer_name) &&
 			     SSL_set_tlsext_host_name(ssl, peer_name);
 		}
 		if (!ok) {
-			bmp_tls_errstr(err, errlen,
-				       "cannot set expected peer identity");
+			bmp_tls_errstr(err, errlen, "cannot set expected peer identity");
 			SSL_free(ssl);
 			return NULL;
 		}
@@ -182,8 +172,7 @@ struct bmp_tls *bmp_tls_new(const struct bmp_tls_config *cfg, int fd,
 	return tls;
 }
 
-enum bmp_tls_status bmp_tls_handshake(struct bmp_tls *tls, char *err,
-				      size_t errlen)
+enum bmp_tls_status bmp_tls_handshake(struct bmp_tls *tls, char *err, size_t errlen)
 {
 	long verify;
 	int ret;
@@ -200,21 +189,18 @@ enum bmp_tls_status bmp_tls_handshake(struct bmp_tls *tls, char *err,
 		return BMP_TLS_WANT_WRITE;
 	case SSL_ERROR_SYSCALL:
 		if (errno) {
-			snprintf(err, errlen, "TLS handshake: %s",
-				 safe_strerror(errno));
+			snprintf(err, errlen, "TLS handshake: %s", safe_strerror(errno));
 			return BMP_TLS_ERROR;
 		}
 		/* fallthrough */
 	case SSL_ERROR_ZERO_RETURN:
-		snprintf(err, errlen,
-			 "TLS handshake: connection closed by remote");
+		snprintf(err, errlen, "TLS handshake: connection closed by remote");
 		return BMP_TLS_ERROR;
 	default:
 		verify = SSL_get_verify_result(tls->ssl);
 		if (verify != X509_V_OK) {
 			ERR_clear_error();
-			snprintf(err, errlen,
-				 "TLS handshake: certificate verification failed: %s",
+			snprintf(err, errlen, "TLS handshake: certificate verification failed: %s",
 				 X509_verify_cert_error_string(verify));
 		} else
 			bmp_tls_errstr(err, errlen, "TLS handshake failed");
@@ -226,8 +212,7 @@ static bool bmp_tls_unexpected_eof(int sslerr)
 {
 #ifdef SSL_R_UNEXPECTED_EOF_WHILE_READING
 	if (sslerr == SSL_ERROR_SSL &&
-	    ERR_GET_REASON(ERR_peek_last_error()) ==
-		    SSL_R_UNEXPECTED_EOF_WHILE_READING)
+	    ERR_GET_REASON(ERR_peek_last_error()) == SSL_R_UNEXPECTED_EOF_WHILE_READING)
 		return true;
 #endif
 	return sslerr == SSL_ERROR_SYSCALL && errno == 0;
@@ -248,8 +233,7 @@ ssize_t bmp_tls_writev(void *arg, const struct iovec *iov, int iovcnt)
 			size_t written;
 
 			errno = 0;
-			if (SSL_write_ex(tls->ssl, base + off,
-					 iov[i].iov_len - off, &written)) {
+			if (SSL_write_ex(tls->ssl, base + off, iov[i].iov_len - off, &written)) {
 				off += written;
 				total += written;
 				continue;
@@ -322,8 +306,7 @@ void bmp_tls_describe(struct bmp_tls *tls, char *buf, size_t len)
 	cert = SSL_get_peer_certificate(tls->ssl);
 #endif
 	if (cert) {
-		X509_NAME_oneline(X509_get_subject_name(cert), subject,
-				  sizeof(subject));
+		X509_NAME_oneline(X509_get_subject_name(cert), subject, sizeof(subject));
 		X509_free(cert);
 	}
 
@@ -352,16 +335,14 @@ bool bmp_tls_supported(void)
 	return false;
 }
 
-struct bmp_tls *bmp_tls_new(const struct bmp_tls_config *cfg, int fd,
-			    enum bmp_tls_role role, const char *peer_name,
-			    char *err, size_t errlen)
+struct bmp_tls *bmp_tls_new(const struct bmp_tls_config *cfg, int fd, enum bmp_tls_role role,
+			    const char *peer_name, char *err, size_t errlen)
 {
 	snprintf(err, errlen, "BMP over TLS support is not compiled in");
 	return NULL;
 }
 
-enum bmp_tls_status bmp_tls_handshake(struct bmp_tls *tls, char *err,
-				      size_t errlen)
+enum bmp_tls_status bmp_tls_handshake(struct bmp_tls *tls, char *err, size_t errlen)
 {
 	return BMP_TLS_ERROR;
 }

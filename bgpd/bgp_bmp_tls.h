@@ -40,13 +40,10 @@ extern bool bmp_tls_supported(void);
  * server certificate; it may be NULL for the server role.  Returns NULL and
  * fills err on failure.  The socket is not closed on failure.
  */
-extern struct bmp_tls *bmp_tls_new(const struct bmp_tls_config *cfg, int fd,
-				   enum bmp_tls_role role,
-				   const char *peer_name, char *err,
-				   size_t errlen);
+extern struct bmp_tls *bmp_tls_new(const struct bmp_tls_config *cfg, int fd, enum bmp_tls_role role,
+				   const char *peer_name, char *err, size_t errlen);
 
-extern enum bmp_tls_status bmp_tls_handshake(struct bmp_tls *tls, char *err,
-					     size_t errlen);
+extern enum bmp_tls_status bmp_tls_handshake(struct bmp_tls *tls, char *err, size_t errlen);
 
 /* writev()/read() semantics, for use with pullwr_set_writev() and the
  * session read handler: 0 means the remote closed the session, -1 sets errno
