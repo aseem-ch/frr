@@ -9,6 +9,8 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <sys/types.h>
+#include <sys/uio.h>
 
 #include "frrevent.h"
 #include "stream.h"
@@ -84,6 +86,18 @@ extern void pullwr_del(struct pullwr *pullwr);
  */
 extern void pullwr_cfg(struct pullwr *pullwr, int64_t max_spin_usec,
 		       size_t write_threshold);
+
+/* Replace the writev() call on the fd, e.g. to send through a TLS session.
+ * The replacement must behave like writev(): return the number of bytes
+ * consumed (possibly short), 0 on EOF, or -1 with errno set, using
+ * EAGAIN/EWOULDBLOCK to wait for the fd to become writable again.
+ * Bytes that were not consumed are offered again on the next call, possibly
+ * from a different buffer address and with more data appended.
+ */
+typedef ssize_t (*pullwr_writev_fn)(void *wrarg, const struct iovec *iov,
+				    int iovcnt);
+extern void pullwr_set_writev(struct pullwr *pullwr, pullwr_writev_fn fn,
+			      void *wrarg);
 
 extern void pullwr_bump(struct pullwr *pullwr);
 extern void pullwr_write(struct pullwr *pullwr,

@@ -13,6 +13,8 @@
 #include "qobj.h"
 #include "resolver.h"
 
+#include "bgpd/bgp_bmp_tls.h"
+
 #define BMP_VERSION_3	3
 
 #define BMP_LENGTH_POS  1
@@ -114,6 +116,9 @@ struct bmp {
 	char remote[SU_ADDRSTRLEN + 6];
 	struct event *t_read;
 
+	/* non-NULL for BMP over TLS sessions */
+	struct bmp_tls *tls;
+
 	struct pullwr *pullwr;
 
 	int state;
@@ -179,6 +184,29 @@ struct bmp_active {
 	int socket;
 	const char *last_err;
 	struct event *t_timer, *t_read, *t_write;
+
+	bool tls;
+	struct bmp_tlshs *tlshs;
+	char tls_err[160];
+};
+
+/* a TCP connection that is waiting for its TLS handshake to finish before
+ * it becomes a BMP session.  Not a "struct bmp" yet, so nothing is queued
+ * for it.
+ */
+PREDECL_DLIST(bmp_tlshs);
+
+#define BMP_TLS_HANDSHAKE_TIMEOUT 30
+
+struct bmp_tlshs {
+	struct bmp_tlshs_item bti;
+	struct bmp_targets *targets;
+	struct bmp_active *active; /* NULL for inbound connections */
+
+	int socket;
+	struct bmp_tls *tls;
+	char remote[SU_ADDRSTRLEN + 6];
+	struct event *t_read, *t_write, *t_timeout;
 };
 
 /* config & state for passive / listening sockets */
@@ -191,6 +219,7 @@ struct bmp_listener {
 
 	union sockunion addr;
 	int port;
+	bool tls;
 
 	struct event *t_accept;
 	int sock;
@@ -248,6 +277,10 @@ struct bmp_targets {
 	struct bmp_imported_bgps_head imported_bgps;
 
 	uint64_t cnt_accept, cnt_aclrefused;
+
+	struct bmp_tls_config tls_cfg;
+	struct bmp_tlshs_head tlshs;
+	uint64_t cnt_tls_ok, cnt_tls_failed;
 
 	bool stats_send_experimental;
 
