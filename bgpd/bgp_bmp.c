@@ -55,6 +55,7 @@ static void bmp_active_disconnected(struct bmp_active *ba);
 static void bmp_active_put(struct bmp_active *ba);
 static void bmp_active_connect(struct bmp_active *ba);
 static void bmp_tlshs_free(struct bmp_tlshs *hs);
+static void bmp_listener_stop(struct bmp_listener *bl);
 static int bmp_route_update_bgpbmp(struct bmp_targets *bt, afi_t afi, safi_t safi,
 				   struct bgp_dest *bn, struct bgp_path_info *old_route,
 				   struct bgp_path_info *new_route);
@@ -2937,6 +2938,7 @@ static void bmp_targets_put(struct bmp_targets *bt)
 {
 	struct bmp *bmp;
 	struct bmp_active *ba;
+	struct bmp_listener *bl;
 	struct bmp_imported_bgp *bib;
 	struct bmp_tlshs *hs;
 	afi_t afi;
@@ -2946,6 +2948,12 @@ static void bmp_targets_put(struct bmp_targets *bt)
 
 	frr_each_safe (bmp_actives, &bt->actives, ba)
 		bmp_active_put(ba);
+
+	/* the accept handler references bt, so listeners must go first */
+	frr_each_safe (bmp_listeners, &bt->listeners, bl) {
+		bmp_listener_stop(bl);
+		bmp_listener_put(bl);
+	}
 
 	frr_each_safe (bmp_tlshs, &bt->tlshs, hs)
 		bmp_tlshs_free(hs);
