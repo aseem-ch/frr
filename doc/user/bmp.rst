@@ -111,7 +111,7 @@ Inside a ``bmp targets`` block, the following commands control session
 establishment:
 
 
-.. clicmd:: bmp connect HOSTNAME port (1-65535) {min-retry MSEC|max-retry MSEC} [source-interface WORD]
+.. clicmd:: bmp connect HOSTNAME port (1-65535) {min-retry MSEC|max-retry MSEC} [source-interface WORD] [tls]
 
    Add/remove an active outbound BMP session.  HOSTNAME is resolved via DNS,
    if multiple addresses are returned they are tried in nondeterministic
@@ -120,15 +120,75 @@ establishment:
    bounds for exponential backoff. ``source-interface`` is the local interface on
    which the connection has to bind.
 
+   With ``tls``, the session runs over TLS (see :ref:`bmp-over-tls`).  bgpd
+   is the TLS client and checks that the station certificate matches
+   HOSTNAME (a DNS name or an IP address in the subject alternative names).
+
 .. warning::
 
    ``ip access-list`` and ``ipv6 access-list`` are checked for outbound
    connections resulting from ``bmp connect`` statements.
 
-.. clicmd:: bmp listener <X:X::X:X|A.B.C.D> port (1-65535)
+.. clicmd:: bmp listener <X:X::X:X|A.B.C.D> port (1-65535) [tls]
 
    Accept incoming BMP sessions on the specified address and port.  You can
    use ``0.0.0.0`` and ``::`` to listen on all IPv4/IPv6 addresses.
+
+   With ``tls``, only BMP over TLS sessions are accepted on this port and
+   bgpd acts as the TLS server.  A port carries either plain BMP or BMP over
+   TLS, never both.
+
+.. _bmp-over-tls:
+
+BMP over TLS
+^^^^^^^^^^^^
+
+BMP sessions can be protected with TLS as described in
+`draft-hmntsharma-grow-bmp-over-tls
+<https://datatracker.ietf.org/doc/draft-hmntsharma-grow-bmp-over-tls/>`_:
+
+- both sides must present a certificate (mutual TLS) that chains to the
+  configured CA file; a private root CA is the typical setup,
+- only TLS 1.3 with AEAD cipher suites is negotiated; session resumption
+  and 0-RTT data are disabled,
+- the BMP Initiation message is the first message sent after the TLS
+  handshake, and TLS ``close_notify`` is sent when the session ends,
+- the side that opens the TCP connection is the TLS client.  The draft only
+  describes the router connecting to the station (``bmp connect``); for
+  station-initiated sessions (``bmp listener``, :rfc:`7854` section 3.2)
+  bgpd is the TLS server and verifies the station's certificate against the
+  CA file only,
+- handshakes that do not complete within 30 seconds are aborted.
+
+Certificate, key and CA files are read again on every connection attempt,
+so renewed certificates take effect when the session reconnects.  bgpd reads
+them after dropping privileges, so they must be readable by the ``frr``
+user.  BMP over TLS needs bgpd to be built with OpenSSL 1.1.1 or later
+(``--disable-bmp-tls`` turns it off).
+
+.. clicmd:: bmp tls certificate FILE key FILE
+
+   PEM certificate (optionally followed by its intermediate certificates)
+   and private key that bgpd presents to the monitoring station.
+
+.. clicmd:: bmp tls ca-file FILE
+
+   PEM file with the CA certificate(s) used to verify the monitoring
+   station's certificate.
+
+Example::
+
+   router bgp 65001
+    bmp targets collectors
+     bmp tls certificate /etc/frr/bmp/router.crt key /etc/frr/bmp/router.key
+     bmp tls ca-file /etc/frr/bmp/ca.crt
+     bmp monitor ipv4 unicast post-policy
+     bmp connect bmp-station.example.net port 5001 min-retry 1000 max-retry 60000 tls
+    exit
+
+``show bmp`` reports the number of successful and failed TLS handshakes per
+targets group and, for each TLS session, the protocol version, cipher suite
+and the subject of the station's certificate.
 
 .. clicmd:: ip access-list NAME
 .. clicmd:: ipv6 access-list NAME
