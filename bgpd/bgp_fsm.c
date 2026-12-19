@@ -127,6 +127,57 @@ static void peer_xfer_stats(struct peer *peer_dst, struct peer *peer_src)
 	peer_dst->notify_out += peer_src->notify_out;
 	peer_dst->dynamic_cap_in += peer_src->dynamic_cap_in;
 	peer_dst->dynamic_cap_out += peer_src->dynamic_cap_out;
+
+	atomic_fetch_add_explicit(
+		&peer_dst->bmp_pdu_update_rx,
+		atomic_load_explicit(&peer_src->bmp_pdu_update_rx,
+				     memory_order_relaxed),
+		memory_order_relaxed);
+	atomic_fetch_add_explicit(
+		&peer_dst->bmp_pdu_update_tx,
+		atomic_load_explicit(&peer_src->bmp_pdu_update_tx,
+				     memory_order_relaxed),
+		memory_order_relaxed);
+	atomic_fetch_add_explicit(
+		&peer_dst->bmp_pdu_keepalive_rx,
+		atomic_load_explicit(&peer_src->bmp_pdu_keepalive_rx,
+				     memory_order_relaxed),
+		memory_order_relaxed);
+	atomic_fetch_add_explicit(
+		&peer_dst->bmp_pdu_keepalive_tx,
+		atomic_load_explicit(&peer_src->bmp_pdu_keepalive_tx,
+				     memory_order_relaxed),
+		memory_order_relaxed);
+	atomic_fetch_add_explicit(
+		&peer_dst->bmp_pdu_notification_rx,
+		atomic_load_explicit(&peer_src->bmp_pdu_notification_rx,
+				     memory_order_relaxed),
+		memory_order_relaxed);
+	atomic_fetch_add_explicit(
+		&peer_dst->bmp_pdu_notification_tx,
+		atomic_load_explicit(&peer_src->bmp_pdu_notification_tx,
+				     memory_order_relaxed),
+		memory_order_relaxed);
+	atomic_fetch_add_explicit(
+		&peer_dst->bmp_pdu_refresh_rx,
+		atomic_load_explicit(&peer_src->bmp_pdu_refresh_rx,
+				     memory_order_relaxed),
+		memory_order_relaxed);
+	atomic_fetch_add_explicit(
+		&peer_dst->bmp_pdu_refresh_tx,
+		atomic_load_explicit(&peer_src->bmp_pdu_refresh_tx,
+				     memory_order_relaxed),
+		memory_order_relaxed);
+	atomic_fetch_add_explicit(
+		&peer_dst->bmp_pdu_total_rx,
+		atomic_load_explicit(&peer_src->bmp_pdu_total_rx,
+				     memory_order_relaxed),
+		memory_order_relaxed);
+	atomic_fetch_add_explicit(
+		&peer_dst->bmp_pdu_total_tx,
+		atomic_load_explicit(&peer_src->bmp_pdu_total_tx,
+				     memory_order_relaxed),
+		memory_order_relaxed);
 }
 
 static void bgp_graceful_stale_timer_expire(struct event *event);
