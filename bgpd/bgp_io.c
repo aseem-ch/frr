@@ -235,6 +235,10 @@ static int read_ibuf_work(struct peer_connection *connection)
 	assert(ringbuf_get(ibw, pkt->data, pktsize) == pktsize);
 	stream_set_endp(pkt, pktsize);
 
+	/* Header is valid and the full PDU has been received. */
+	bgp_pdu_stats_received(connection->peer,
+			       pkt->data[BGP_MARKER_SIZE + 2]);
+
 	frrtrace(2, frr_bgp, packet_read, connection, pkt);
 	frr_with_mutex (&connection->io_mtx) {
 		stream_fifo_push(connection->ibuf, pkt);
@@ -463,6 +467,8 @@ static uint16_t bgp_write(struct peer_connection *connection)
 		stream_set_getp(s, BGP_MARKER_SIZE + 2);
 		type = stream_getc(s);
 
+		bgp_pdu_stats_sent(peer, type);
+
 		switch (type) {
 		case BGP_MSG_OPEN:
 			atomic_fetch_add_explicit(&peer->open_out, 1,
@@ -642,7 +648,21 @@ static bool validate_header(struct peer_connection *connection)
 
 	size = ntohs(size);
 
-	/* BGP type check. */
+	/* Framing errors are not counted. Check length bounds before type. */
+	if ((size < BGP_HEADER_SIZE) || (size > peer->max_packet_size)) {
+		if (bgp_debug_neighbor_events(peer))
+			zlog_debug("%s bad message length - %d", peer->host,
+				   size);
+
+		uint16_t nsize = htons(size);
+
+		bgp_notify_io_invalid(connection, BGP_NOTIFY_HEADER_ERR,
+				      BGP_NOTIFY_HEADER_BAD_MESLEN,
+				      (unsigned char *)&nsize, 2);
+		return false;
+	}
+
+	/* BGP type check. Unrecognized types count only in the PDU total. */
 	if (type != BGP_MSG_OPEN && type != BGP_MSG_UPDATE && type != BGP_MSG_NOTIFY &&
 	    type != BGP_MSG_KEEPALIVE && type != BGP_MSG_ROUTE_REFRESH &&
 	    type != BGP_MSG_CAPABILITY) {
@@ -650,14 +670,14 @@ static bool validate_header(struct peer_connection *connection)
 			zlog_debug("%s unknown message type 0x%02x", peer->host,
 				   type);
 
+		bgp_pdu_stats_received(peer, 0);
 		bgp_notify_io_invalid(connection, BGP_NOTIFY_HEADER_ERR,
 				      BGP_NOTIFY_HEADER_BAD_MESTYPE, &type, 1);
 		return false;
 	}
 
 	/* Minimum packet length check. */
-	if ((size < BGP_HEADER_SIZE) || (size > peer->max_packet_size) ||
-	    (type == BGP_MSG_OPEN && size < BGP_MSG_OPEN_MIN_SIZE) ||
+	if ((type == BGP_MSG_OPEN && size < BGP_MSG_OPEN_MIN_SIZE) ||
 	    (type == BGP_MSG_UPDATE && size < BGP_MSG_UPDATE_MIN_SIZE) ||
 	    (type == BGP_MSG_NOTIFY && size < BGP_MSG_NOTIFY_MIN_SIZE) ||
 	    (type == BGP_MSG_KEEPALIVE && size != BGP_MSG_KEEPALIVE_MIN_SIZE) ||

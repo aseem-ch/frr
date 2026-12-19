@@ -376,6 +376,20 @@ enum {
 	BMP_STATS_UPD_7606_WITHDRAW     = 11,
 	BMP_STATS_PFX_7606_WITHDRAW     = 12,
 	BMP_STATS_UPD_DUP               = 13,
+	/*
+	 * Provisional types for draft-choudhary-grow-bmp-bgp-msg-stats.
+	 * Remap when IANA assigns TBD1-TBD10.
+	 */
+	BMP_STATS_PDU_UPDATE_RX         = 44,
+	BMP_STATS_PDU_UPDATE_TX         = 45,
+	BMP_STATS_PDU_KEEPALIVE_RX      = 46,
+	BMP_STATS_PDU_KEEPALIVE_TX      = 47,
+	BMP_STATS_PDU_NOTIFICATION_RX   = 48,
+	BMP_STATS_PDU_NOTIFICATION_TX   = 49,
+	BMP_STATS_PDU_REFRESH_RX        = 50,
+	BMP_STATS_PDU_REFRESH_TX        = 51,
+	BMP_STATS_PDU_TOTAL_RX          = 52,
+	BMP_STATS_PDU_TOTAL_TX          = 53,
 	BMP_STATS_FRR_NH_INVALID        = 65531,
 };
 

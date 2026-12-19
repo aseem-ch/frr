@@ -2205,6 +2205,22 @@ struct peer {
 	_Atomic uint32_t dynamic_cap_in;  /* Dynamic Capability input count.  */
 	_Atomic uint32_t dynamic_cap_out; /* Dynamic Capability output count. */
 
+	/*
+	 * draft-choudhary-grow-bmp-bgp-msg-stats PDU counters.
+	 * Cumulative across BGP sessions. Peer Down does not reset them.
+	 * UPDATE and totals are 64-bit; the other types are 32-bit and wrap.
+	 */
+	_Atomic uint64_t bmp_pdu_update_rx;
+	_Atomic uint64_t bmp_pdu_update_tx;
+	_Atomic uint32_t bmp_pdu_keepalive_rx;
+	_Atomic uint32_t bmp_pdu_keepalive_tx;
+	_Atomic uint32_t bmp_pdu_notification_rx;
+	_Atomic uint32_t bmp_pdu_notification_tx;
+	_Atomic uint32_t bmp_pdu_refresh_rx;
+	_Atomic uint32_t bmp_pdu_refresh_tx;
+	_Atomic uint64_t bmp_pdu_total_rx;
+	_Atomic uint64_t bmp_pdu_total_tx;
+
 	uint32_t stat_pfx_filter;
 	uint32_t stat_pfx_aspath_loop;
 	uint32_t stat_pfx_originator_loop;

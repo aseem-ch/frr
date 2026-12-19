@@ -27,6 +27,13 @@ The `BMP` implementation in FRR has the following properties:
   - 8: count of **routes** in Loc-RIB
   - 11: count of updates subjected to :rfc:`7607` "treat as withdrawal"
     handling due to errors
+  - 44–53: provisional codes for BGP session PDU counters from
+    `draft-choudhary-grow-bmp-bgp-msg-stats
+    <https://datatracker.ietf.org/doc/html/draft-choudhary-grow-bmp-bgp-msg-stats-00>`_.
+    These are UPDATE, KEEPALIVE, NOTIFICATION, and ROUTE-REFRESH counts in
+    each direction, plus total BGP PDUs received and sent. UPDATE and the
+    totals are 64-bit. The counters are omitted for the Loc-RIB peer and
+    are not reset by Peer Down. Remap the codes when IANA assigns them.
   - 65531: *experimental* count of prefixes rejected due to invalid next-hop
 
   Note that stat items 3, 4 and 5 are specified to count updates, but FRR
@@ -216,7 +223,8 @@ associated with a particular ``bmp targets``:
 .. clicmd:: bmp stats [interval (100-86400000)]
 
    Send BMP Statistics (counter) messages at the specified interval (in
-   milliseconds.)
+   milliseconds.)  Reports include the RFC 7854 counters and the provisional
+   BGP PDU counters (types 44–53) for each established neighbor.
 
 .. clicmd:: bmp stats send-experimental
 
