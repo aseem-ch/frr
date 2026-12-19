@@ -26,6 +26,9 @@ struct pullwr {
 	void (*fill)(void *, struct pullwr *);
 	void (*err)(void *, struct pullwr *, bool);
 
+	pullwr_writev_fn writev_fn;
+	void *wrarg;
+
 	/* ring buffer (although it's "un-ringed" on resizing, it WILL wrap
 	 * around if data is trickling in while keeping it at a constant size)
 	 */
@@ -74,6 +77,12 @@ void pullwr_cfg(struct pullwr *pullwr, int64_t max_spin_usec,
 {
 	pullwr->maxspin = max_spin_usec ?: PULLWR_MAXSPIN;
 	pullwr->thresh = write_threshold ?: PULLWR_THRESH;
+}
+
+void pullwr_set_writev(struct pullwr *pullwr, pullwr_writev_fn fn, void *wrarg)
+{
+	pullwr->writev_fn = fn;
+	pullwr->wrarg = wrarg;
 }
 
 void pullwr_bump(struct pullwr *pullwr)
@@ -216,7 +225,10 @@ static void pullwr_run(struct event *t)
 		niov = pullwr_iov(pullwr, iov);
 		assert(niov);
 
-		nwr = writev(pullwr->fd, iov, niov);
+		if (pullwr->writev_fn)
+			nwr = pullwr->writev_fn(pullwr->wrarg, iov, niov);
+		else
+			nwr = writev(pullwr->fd, iov, niov);
 		if (nwr < 0) {
 			if (errno == EAGAIN || errno == EWOULDBLOCK)
 				break;

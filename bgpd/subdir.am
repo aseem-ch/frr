@@ -123,6 +123,7 @@ noinst_HEADERS += \
 	bgpd/bgp_debug.h \
 	bgpd/bgp_dump.h \
 	bgpd/bgp_bmp.h \
+	bgpd/bgp_bmp_tls.h \
 	bgpd/bgp_ecommunity.h \
 	bgpd/bgp_encap_tlv.h \
 	bgpd/bgp_encap_types.h \
@@ -217,8 +218,9 @@ bgpd_bgpd_rpki_la_CFLAGS = $(AM_CFLAGS) $(RTRLIB_CFLAGS)
 bgpd_bgpd_rpki_la_LDFLAGS = $(MODULE_LDFLAGS)
 bgpd_bgpd_rpki_la_LIBADD = $(RTRLIB_LIBS)
 
-bgpd_bgpd_bmp_la_SOURCES = bgpd/bgp_bmp.c
-bgpd_bgpd_bmp_la_LIBADD = lib/libfrrcares.la
+bgpd_bgpd_bmp_la_SOURCES = bgpd/bgp_bmp.c bgpd/bgp_bmp_tls.c
+bgpd_bgpd_bmp_la_CFLAGS = $(AM_CFLAGS) $(OPENSSL_CFLAGS)
+bgpd_bgpd_bmp_la_LIBADD = lib/libfrrcares.la $(OPENSSL_LIBS)
 bgpd_bgpd_bmp_la_LDFLAGS = $(MODULE_LDFLAGS)
 
 clippy_scan += \

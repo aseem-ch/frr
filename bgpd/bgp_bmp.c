@@ -53,6 +53,9 @@ static struct bmp_bgp_peer *bmp_bgp_peer_get(struct peer *peer);
 static bool bmp_bgp_peer_addr_in_use(struct peer *peer);
 static void bmp_active_disconnected(struct bmp_active *ba);
 static void bmp_active_put(struct bmp_active *ba);
+static void bmp_active_connect(struct bmp_active *ba);
+static void bmp_tlshs_free(struct bmp_tlshs *hs);
+static void bmp_listener_stop(struct bmp_listener *bl);
 static int bmp_route_update_bgpbmp(struct bmp_targets *bt, afi_t afi, safi_t safi,
 				   struct bgp_dest *bn, struct bgp_path_info *old_route,
 				   struct bgp_path_info *new_route);
@@ -76,6 +79,8 @@ DEFINE_MTYPE_STATIC(BMP, BMP_MIRRORQ,	"BMP route mirroring buffer");
 DEFINE_MTYPE_STATIC(BMP, BMP_PEER,	"BMP per BGP peer data");
 DEFINE_MTYPE_STATIC(BMP, BMP_OPEN,	"BMP stored BGP OPEN message");
 DEFINE_MTYPE_STATIC(BMP, BMP_IMPORTED_BGP, "BMP imported BGP instance");
+DEFINE_MTYPE_STATIC(BMP, BMP_TLSHS,	"BMP pending TLS handshake");
+DEFINE_MTYPE_STATIC(BMP, BMP_TLSCFG,	"BMP TLS file name");
 
 DEFINE_QOBJ_TYPE(bmp_targets);
 
@@ -166,6 +171,8 @@ static int bmp_imported_bgps_cmp(const struct bmp_imported_bgp *a, const struct 
 DECLARE_SORTLIST_UNIQ(bmp_imported_bgps, struct bmp_imported_bgp, bib, bmp_imported_bgps_cmp);
 
 DECLARE_LIST(bmp_session, struct bmp, bsi);
+
+DECLARE_DLIST(bmp_tlshs, struct bmp_tlshs, bti);
 
 DECLARE_DLIST(bmp_qlist, struct bmp_queue_entry, bli);
 
@@ -2315,9 +2322,21 @@ static void bmp_read(struct event *t)
 	char buf[1024];
 	ssize_t n;
 
-	n = read(bmp->socket, buf, sizeof(buf));
+	if (bmp->tls) {
+		/* drain everything OpenSSL already decrypted; the socket
+		 * won't signal readability for data buffered inside TLS
+		 */
+		while ((n = bmp_tls_read(bmp->tls, buf, sizeof(buf))) >= 1)
+			zlog_info("bmp[%s]: unexpectedly received %zd bytes over TLS", bmp->remote,
+				  n);
+	} else {
+		n = read(bmp->socket, buf, sizeof(buf));
+		if (n >= 1)
+			zlog_info("bmp[%s]: unexpectedly received %zu bytes", bmp->remote, n);
+	}
+
 	if (n >= 1) {
-		zlog_info("bmp[%s]: unexpectedly received %zu bytes", bmp->remote, n);
+		/* already logged */
 	} else if (n == 0) {
 		/* the TCP session was terminated by the far end */
 		bmp_wrerr(bmp, NULL, true);
@@ -2331,21 +2350,22 @@ static void bmp_read(struct event *t)
 	event_add_read(bm->master, bmp_read, bmp, bmp->socket, &bmp->t_read);
 }
 
-static struct bmp *bmp_open(struct bmp_targets *bt, int bmp_sock)
+/* Access-list check and socket options for a new TCP connection.  On failure
+ * the socket is closed.  buf receives "address:port" (as bmp->remote).
+ */
+static bool bmp_conn_check(struct bmp_targets *bt, int bmp_sock, char *buf, size_t buflen)
 {
 	union sockunion su, *sumem;
 	struct prefix p;
 	int on = 1;
 	struct access_list *acl = NULL;
 	enum filter_type ret;
-	char buf[SU_ADDRSTRLEN + 6]; /* "address:port", as bmp->remote */
 	unsigned int port;
-	struct bmp *bmp;
 
 	sumem = sockunion_getpeername(bmp_sock);
 	if (!sumem) {
 		close(bmp_sock);
-		return NULL;
+		return false;
 	}
 	memcpy(&su, sumem, sizeof(su));
 	sockunion_free(sumem);
@@ -2355,7 +2375,7 @@ static struct bmp *bmp_open(struct bmp_targets *bt, int bmp_sock)
 
 	if (!sockunion2hostprefix(&su, &p)) {
 		close(bmp_sock);
-		return NULL;
+		return false;
 	}
 
 	acl = NULL;
@@ -2376,13 +2396,13 @@ static struct bmp *bmp_open(struct bmp_targets *bt, int bmp_sock)
 	}
 
 	port = ntohs(su.sa.sa_family == AF_INET ? su.sin.sin_port : su.sin6.sin6_port);
-	snprintfrr(buf, sizeof(buf), "%pSU:%u", &su, port);
+	snprintfrr(buf, buflen, "%pSU:%u", &su, port);
 
 	if (ret == FILTER_DENY) {
 		bt->cnt_aclrefused++;
 		zlog_info("bmp[%s] connection refused by access-list", buf);
 		close(bmp_sock);
-		return NULL;
+		return false;
 	}
 	bt->cnt_accept++;
 
@@ -2393,19 +2413,176 @@ static struct bmp *bmp_open(struct bmp_targets *bt, int bmp_sock)
 		flog_err(EC_LIB_SOCKET, "bmp: %d can't setsockopt TCP_NODELAY: %s(%d)",
 			 bmp_sock, safe_strerror(errno), errno);
 
-	zlog_info("bmp[%s] connection established", buf);
+	return true;
+}
+
+/* Turns a connected (and, for TLS, authenticated) socket into a BMP session.
+ * RFC 7854 4.3: the Initiation message is the first message on the session,
+ * so for TLS it is only queued once the handshake has completed.
+ */
+static struct bmp *bmp_start(struct bmp_targets *bt, int bmp_sock, const char *remote,
+			     struct bmp_tls *tls)
+{
+	struct bmp *bmp;
+
+	zlog_info("bmp[%s] connection established%s", remote, tls ? " (TLS)" : "");
 
 	/* Allocate new BMP structure and set up default values. */
 	bmp = bmp_new(bt, bmp_sock);
-	strlcpy(bmp->remote, buf, sizeof(bmp->remote));
+	strlcpy(bmp->remote, remote, sizeof(bmp->remote));
+	bmp->tls = tls;
 
 	bmp->state = BMP_PeerUp;
 	bmp->pullwr = pullwr_new(bm->master, bmp_sock, bmp, bmp_wrfill,
 			bmp_wrerr);
+	if (tls)
+		pullwr_set_writev(bmp->pullwr, bmp_tls_writev, tls);
 	event_add_read(bm->master, bmp_read, bmp, bmp_sock, &bmp->t_read);
 	bmp_send_initiation(bmp);
 
 	return bmp;
+}
+
+static struct bmp *bmp_open(struct bmp_targets *bt, int bmp_sock)
+{
+	char buf[SU_ADDRSTRLEN + 6]; /* "address:port", as bmp->remote */
+
+	if (!bmp_conn_check(bt, bmp_sock, buf, sizeof(buf)))
+		return NULL;
+
+	return bmp_start(bt, bmp_sock, buf, NULL);
+}
+
+static void bmp_tlshs_free(struct bmp_tlshs *hs)
+{
+	event_cancel(&hs->t_read);
+	event_cancel(&hs->t_write);
+	event_cancel(&hs->t_timeout);
+
+	bmp_tlshs_del(&hs->targets->tlshs, hs);
+	if (hs->active)
+		hs->active->tlshs = NULL;
+
+	if (hs->tls)
+		bmp_tls_free(hs->tls);
+	if (hs->socket != -1)
+		close(hs->socket);
+	XFREE(MTYPE_BMP_TLSHS, hs);
+}
+
+static void bmp_tlshs_failed(struct bmp_tlshs *hs, const char *err)
+{
+	struct bmp_active *ba = hs->active;
+
+	hs->targets->cnt_tls_failed++;
+	zlog_warn("bmp[%s] %s", hs->remote, err);
+
+	bmp_tlshs_free(hs);
+
+	if (ba) {
+		strlcpy(ba->tls_err, err, sizeof(ba->tls_err));
+		ba->last_err = ba->tls_err;
+		ba->addrpos++;
+		bmp_active_connect(ba);
+	}
+}
+
+static void bmp_tlshs_timeout(struct event *t)
+{
+	struct bmp_tlshs *hs = EVENT_ARG(t);
+
+	bmp_tlshs_failed(hs, "TLS handshake timed out");
+}
+
+static void bmp_tlshs_run(struct event *t)
+{
+	struct bmp_tlshs *hs = EVENT_ARG(t);
+	struct bmp_targets *bt = hs->targets;
+	struct bmp_active *ba = hs->active;
+	char err[160], info[384], remote[sizeof(hs->remote)];
+	struct bmp_tls *tls;
+	struct bmp *bmp;
+	int sock;
+
+	event_cancel(&hs->t_read);
+	event_cancel(&hs->t_write);
+
+	switch (bmp_tls_handshake(hs->tls, err, sizeof(err))) {
+	case BMP_TLS_WANT_READ:
+		event_add_read(bm->master, bmp_tlshs_run, hs, hs->socket, &hs->t_read);
+		return;
+	case BMP_TLS_WANT_WRITE:
+		event_add_write(bm->master, bmp_tlshs_run, hs, hs->socket, &hs->t_write);
+		return;
+	case BMP_TLS_ERROR:
+		bmp_tlshs_failed(hs, err);
+		return;
+	case BMP_TLS_OK:
+		break;
+	}
+
+	/* hand socket and TLS session over to the BMP session */
+	tls = hs->tls;
+	sock = hs->socket;
+	strlcpy(remote, hs->remote, sizeof(remote));
+	hs->tls = NULL;
+	hs->socket = -1;
+	bmp_tlshs_free(hs);
+
+	bt->cnt_tls_ok++;
+	bmp_tls_describe(tls, info, sizeof(info));
+	zlog_info("bmp[%s] TLS session established: %s", remote, info);
+
+	bmp = bmp_start(bt, sock, remote, tls);
+	if (ba) {
+		ba->bmp = bmp;
+		bmp->active = ba;
+		ba->curretry = ba->minretry;
+	}
+}
+
+/* Runs the access-list check and starts a TLS handshake on a new TCP
+ * connection.  The socket is consumed (closed on failure).  The TLS client
+ * is the side that opened the TCP connection, so the router is the client
+ * for outbound ("bmp connect") and the server for inbound ("bmp listener")
+ * sessions.
+ */
+static bool bmp_tlshs_start(struct bmp_targets *bt, int bmp_sock, struct bmp_active *ba)
+{
+	char remote[SU_ADDRSTRLEN + 6], err[160];
+	struct bmp_tlshs *hs;
+	struct bmp_tls *tls;
+
+	if (!bmp_conn_check(bt, bmp_sock, remote, sizeof(remote)))
+		return false;
+
+	tls = bmp_tls_new(&bt->tls_cfg, bmp_sock, ba ? BMP_TLS_CLIENT : BMP_TLS_SERVER,
+			  ba ? ba->hostname : NULL, err, sizeof(err));
+	if (!tls) {
+		bt->cnt_tls_failed++;
+		zlog_warn("bmp[%s] cannot start TLS: %s", remote, err);
+		if (ba) {
+			strlcpy(ba->tls_err, err, sizeof(ba->tls_err));
+			ba->last_err = ba->tls_err;
+		}
+		close(bmp_sock);
+		return false;
+	}
+
+	hs = XCALLOC(MTYPE_BMP_TLSHS, sizeof(*hs));
+	hs->targets = bt;
+	hs->active = ba;
+	hs->socket = bmp_sock;
+	hs->tls = tls;
+	strlcpy(hs->remote, remote, sizeof(hs->remote));
+	bmp_tlshs_add_tail(&bt->tlshs, hs);
+	if (ba)
+		ba->tlshs = hs;
+
+	event_add_timer(bm->master, bmp_tlshs_timeout, hs, BMP_TLS_HANDSHAKE_TIMEOUT,
+			&hs->t_timeout);
+	event_add_event(bm->master, bmp_tlshs_run, hs, 0, &hs->t_write);
+	return true;
 }
 
 /* Accept BMP connection. */
@@ -2426,7 +2603,10 @@ static void bmp_accept(struct event *event)
 		zlog_info("bmp: accept_sock failed: %s", safe_strerror(errno));
 		return;
 	}
-	bmp_open(bl->targets, bmp_sock);
+	if (bl->tls)
+		bmp_tlshs_start(bl->targets, bmp_sock, NULL);
+	else
+		bmp_open(bl->targets, bmp_sock);
 }
 
 static void bmp_close(struct bmp *bmp)
@@ -2451,6 +2631,10 @@ static void bmp_close(struct bmp *bmp)
 
 	event_cancel(&bmp->t_read);
 	pullwr_del(bmp->pullwr);
+	if (bmp->tls) {
+		bmp_tls_close(bmp->tls);
+		bmp->tls = NULL;
+	}
 	close(bmp->socket);
 }
 
@@ -2729,6 +2913,7 @@ static struct bmp_targets *bmp_targets_get(struct bgp *bgp, const char *name)
 	bmp_actives_init(&bt->actives);
 	bmp_listeners_init(&bt->listeners);
 	bmp_imported_bgps_init(&bt->imported_bgps);
+	bmp_tlshs_init(&bt->tlshs);
 
 	QOBJ_REG(bt, bmp_targets);
 	bmp_targets_add(&bt->bmpbgp->targets, bt);
@@ -2746,7 +2931,9 @@ static void bmp_targets_put(struct bmp_targets *bt)
 {
 	struct bmp *bmp;
 	struct bmp_active *ba;
+	struct bmp_listener *bl;
 	struct bmp_imported_bgp *bib;
+	struct bmp_tlshs *hs;
 	afi_t afi;
 	safi_t safi;
 
@@ -2754,6 +2941,15 @@ static void bmp_targets_put(struct bmp_targets *bt)
 
 	frr_each_safe (bmp_actives, &bt->actives, ba)
 		bmp_active_put(ba);
+
+	/* the accept handler references bt, so listeners must go first */
+	frr_each_safe (bmp_listeners, &bt->listeners, bl) {
+		bmp_listener_stop(bl);
+		bmp_listener_put(bl);
+	}
+
+	frr_each_safe (bmp_tlshs, &bt->tlshs, hs)
+		bmp_tlshs_free(hs);
 
 	frr_each_safe(bmp_session, &bt->sessions, bmp) {
 		bmp_close(bmp);
@@ -2786,6 +2982,10 @@ static void bmp_targets_put(struct bmp_targets *bt)
 	XFREE(MTYPE_BMP_ACLNAME, bt->acl6_name);
 	XFREE(MTYPE_BMP_INITIATION, bt->sysdescr);
 	XFREE(MTYPE_BMP_INITIATION, bt->sysname);
+	XFREE(MTYPE_BMP_TLSCFG, bt->tls_cfg.cert_file);
+	XFREE(MTYPE_BMP_TLSCFG, bt->tls_cfg.key_file);
+	XFREE(MTYPE_BMP_TLSCFG, bt->tls_cfg.ca_file);
+	bmp_tlshs_fini(&bt->tlshs);
 	bmp_session_fini(&bt->sessions);
 
 	XFREE(MTYPE_BMP_TARGETSNAME, bt->name);
@@ -2961,6 +3161,8 @@ static void bmp_active_put(struct bmp_active *ba)
 
 	bmp_actives_del(&ba->targets->actives, ba);
 
+	if (ba->tlshs)
+		bmp_tlshs_free(ba->tlshs);
 	if (ba->bmp) {
 		ba->bmp->active = NULL;
 		bmp_close(ba->bmp);
@@ -3132,6 +3334,18 @@ static void bmp_active_thread(struct event *t)
 	zlog_warn("bmp[%s]: outbound connection to %pSU:%d", ba->hostname,
 		  &ba->addrs[ba->addrpos], ba->port);
 
+	if (ba->tls) {
+		int sock = ba->socket;
+
+		/* the pending handshake owns the socket from here on */
+		ba->socket = -1;
+		if (!bmp_tlshs_start(ba->targets, sock, ba)) {
+			ba->addrpos++;
+			bmp_active_connect(ba);
+		}
+		return;
+	}
+
 	ba->bmp = bmp_open(ba->targets, ba->socket);
 	if (!ba->bmp)
 		goto out_next;
@@ -3161,6 +3375,8 @@ static void bmp_active_setup(struct bmp_active *ba)
 	event_cancel(&ba->t_write);
 
 	if (ba->bmp)
+		return;
+	if (ba->tlshs)
 		return;
 	if (ba->resq.callback)
 		return;
@@ -3320,20 +3536,33 @@ DEFPY(bmp_import_vrf,
 	return CMD_SUCCESS;
 }
 
+#define BMP_TLS_STR "Use TLS (BMP over TLS, mutually authenticated)\n"
+
 DEFPY(bmp_listener_main,
       bmp_listener_cmd,
-      "bmp listener <X:X::X:X|A.B.C.D> port (1-65535)",
+      "bmp listener <X:X::X:X|A.B.C.D> port (1-65535) [tls$tls]",
       BMP_STR
       "Listen for inbound BMP connections\n"
       "IPv6 address to listen on\n"
       "IPv4 address to listen on\n"
       "TCP Port number\n"
-      "TCP Port number\n")
+      "TCP Port number\n"
+      BMP_TLS_STR)
 {
 	VTY_DECLVAR_CONTEXT_SUB(bmp_targets, bt);
 	struct bmp_listener *bl;
 
+	if (tls && !bmp_tls_supported()) {
+		vty_out(vty, "%% BMP over TLS support is not compiled in\n");
+		return CMD_WARNING_CONFIG_FAILED;
+	}
+
 	bl = bmp_listener_get(bt, listener, port);
+	/* plain BMP and BMP over TLS can't share a port: the station never
+	 * sends anything, so there's nothing to negotiate TLS in-band with.
+	 * Existing sessions keep their transport; new ones use the new mode.
+	 */
+	bl->tls = !!tls;
 	if (bl->sock == -1)
 		bmp_listener_start(bl);
 
@@ -3342,14 +3571,15 @@ DEFPY(bmp_listener_main,
 
 DEFPY(no_bmp_listener_main,
       no_bmp_listener_cmd,
-      "no bmp listener <X:X::X:X|A.B.C.D> port (1-65535)",
+      "no bmp listener <X:X::X:X|A.B.C.D> port (1-65535) [tls]",
       NO_STR
       BMP_STR
       "Create BMP listener\n"
       "IPv6 address to listen on\n"
       "IPv4 address to listen on\n"
       "TCP Port number\n"
-      "TCP Port number\n")
+      "TCP Port number\n"
+      BMP_TLS_STR)
 {
 	VTY_DECLVAR_CONTEXT_SUB(bmp_targets, bt);
 	struct bmp_listener *bl;
@@ -3366,7 +3596,7 @@ DEFPY(no_bmp_listener_main,
 
 DEFPY(bmp_connect,
       bmp_connect_cmd,
-      "[no] bmp connect HOSTNAME port (1-65535) {min-retry (100-86400000)|max-retry (100-86400000)} [source-interface <WORD$srcif>]",
+      "[no] bmp connect HOSTNAME port (1-65535) {min-retry (100-86400000)|max-retry (100-86400000)} [source-interface <WORD$srcif>] [tls$tls]",
       NO_STR
       BMP_STR
       "Actively establish connection to monitoring station\n"
@@ -3378,10 +3608,16 @@ DEFPY(bmp_connect,
       "Maximum connection retry interval\n"
       "Maximum connection retry interval (milliseconds)\n"
       "Source interface to use\n"
-      "Define an interface\n")
+      "Define an interface\n"
+      BMP_TLS_STR)
 {
 	VTY_DECLVAR_CONTEXT_SUB(bmp_targets, bt);
 	struct bmp_active *ba;
+
+	if (!no && tls && !bmp_tls_supported()) {
+		vty_out(vty, "%% BMP over TLS support is not compiled in\n");
+		return CMD_WARNING_CONFIG_FAILED;
+	}
 
 	if (no) {
 		ba = bmp_active_find(bt, hostname, port);
@@ -3411,8 +3647,109 @@ DEFPY(bmp_connect,
 	if (max_retry_str)
 		ba->maxretry = max_retry;
 	ba->curretry = ba->minretry;
+
+	if (ba->tls != !!tls) {
+		ba->tls = !!tls;
+		/* reconnect so the session uses the configured transport */
+		if (ba->tlshs)
+			bmp_tlshs_free(ba->tlshs);
+		if (ba->bmp) {
+			struct bmp *bmp = ba->bmp;
+
+			bmp_close(bmp);
+			bmp_free(bmp);
+		}
+	}
 	bmp_active_setup(ba);
 
+	return CMD_SUCCESS;
+}
+
+static void bmp_tls_file_set(struct vty *vty, char **dst, const char *file)
+{
+	XFREE(MTYPE_BMP_TLSCFG, *dst);
+	if (!file)
+		return;
+
+	*dst = XSTRDUP(MTYPE_BMP_TLSCFG, file);
+	/* files are read on each connection attempt, so a missing file is
+	 * only a warning: it may be provisioned later
+	 */
+	if (access(file, R_OK) != 0)
+		vty_out(vty, "%% Warning: cannot read %s: %s\n", file, safe_strerror(errno));
+}
+
+DEFPY(bmp_tls_certificate,
+      bmp_tls_certificate_cmd,
+      "bmp tls certificate WORD$cert key WORD$key",
+      BMP_STR
+      "BMP over TLS settings\n"
+      "Local certificate presented to the remote side\n"
+      "PEM file with the certificate (and optionally its chain)\n"
+      "Private key for the certificate\n"
+      "PEM file with the private key\n")
+{
+	VTY_DECLVAR_CONTEXT_SUB(bmp_targets, bt);
+
+	if (!bmp_tls_supported()) {
+		vty_out(vty, "%% BMP over TLS support is not compiled in\n");
+		return CMD_WARNING_CONFIG_FAILED;
+	}
+
+	bmp_tls_file_set(vty, &bt->tls_cfg.cert_file, cert);
+	bmp_tls_file_set(vty, &bt->tls_cfg.key_file, key);
+	return CMD_SUCCESS;
+}
+
+DEFPY(no_bmp_tls_certificate,
+      no_bmp_tls_certificate_cmd,
+      "no bmp tls certificate [WORD key WORD]",
+      NO_STR
+      BMP_STR
+      "BMP over TLS settings\n"
+      "Local certificate presented to the remote side\n"
+      "PEM file with the certificate (and optionally its chain)\n"
+      "Private key for the certificate\n"
+      "PEM file with the private key\n")
+{
+	VTY_DECLVAR_CONTEXT_SUB(bmp_targets, bt);
+
+	bmp_tls_file_set(vty, &bt->tls_cfg.cert_file, NULL);
+	bmp_tls_file_set(vty, &bt->tls_cfg.key_file, NULL);
+	return CMD_SUCCESS;
+}
+
+DEFPY(bmp_tls_ca,
+      bmp_tls_ca_cmd,
+      "bmp tls ca-file WORD$ca",
+      BMP_STR
+      "BMP over TLS settings\n"
+      "Trust anchors used to verify the remote certificate\n"
+      "PEM file with one or more CA certificates\n")
+{
+	VTY_DECLVAR_CONTEXT_SUB(bmp_targets, bt);
+
+	if (!bmp_tls_supported()) {
+		vty_out(vty, "%% BMP over TLS support is not compiled in\n");
+		return CMD_WARNING_CONFIG_FAILED;
+	}
+
+	bmp_tls_file_set(vty, &bt->tls_cfg.ca_file, ca);
+	return CMD_SUCCESS;
+}
+
+DEFPY(no_bmp_tls_ca,
+      no_bmp_tls_ca_cmd,
+      "no bmp tls ca-file [WORD]",
+      NO_STR
+      BMP_STR
+      "BMP over TLS settings\n"
+      "Trust anchors used to verify the remote certificate\n"
+      "PEM file with one or more CA certificates\n")
+{
+	VTY_DECLVAR_CONTEXT_SUB(bmp_targets, bt);
+
+	bmp_tls_file_set(vty, &bt->tls_cfg.ca_file, NULL);
 	return CMD_SUCCESS;
 }
 
@@ -3729,10 +4066,20 @@ DEFPY(show_bmp,
 					post_str, locrib_str);
 			}
 
+			if (bt->tls_cfg.cert_file || bt->tls_cfg.ca_file) {
+				vty_out(vty, "    TLS certificate %s key %s\n",
+					bt->tls_cfg.cert_file ?: "-", bt->tls_cfg.key_file ?: "-");
+				vty_out(vty, "    TLS CA file %s\n", bt->tls_cfg.ca_file ?: "-");
+			}
+			vty_out(vty,
+				"    TLS handshakes: %" PRIu64 " succeeded, %" PRIu64
+				" failed, %zu in progress\n",
+				bt->cnt_tls_ok, bt->cnt_tls_failed, bmp_tlshs_count(&bt->tlshs));
+
 			vty_out(vty, "    Listeners:\n");
 			frr_each (bmp_listeners, &bt->listeners, bl)
-				vty_out(vty, "      %pSU:%d\n", &bl->addr,
-					bl->port);
+				vty_out(vty, "      %pSU:%d%s\n", &bl->addr, bl->port,
+					bl->tls ? " (TLS)" : "");
 
 			vty_out(vty, "\n    Outbound connections:\n");
 			tt = ttable_new(&ttable_styles[TTSTYLE_BLANK]);
@@ -3763,6 +4110,8 @@ DEFPY(show_bmp,
 						    uptime, sizeof(uptime),
 						    false, NULL);
 					state_str = "RetryWait";
+				} else if (ba->tlshs) {
+					state_str = "TLSHandshake";
 				} else if (event_is_scheduled(ba->t_read)) {
 					state_str = "Connecting";
 				} else if (ba->resq.callback) {
@@ -3806,6 +4155,15 @@ DEFPY(show_bmp,
 			vty_out(vty, "%s", out);
 			XFREE(MTYPE_TMP_TTABLE, out);
 			ttable_del(tt);
+
+			frr_each (bmp_session, &bt->sessions, bmp) {
+				char info[384];
+
+				if (!bmp->tls)
+					continue;
+				bmp_tls_describe(bmp->tls, info, sizeof(info));
+				vty_out(vty, "      TLS %s: %s\n", bmp->remote, info);
+			}
 			vty_out(vty, "\n");
 		}
 	}
@@ -3871,8 +4229,15 @@ static int bmp_config_write(struct bgp *bgp, struct vty *vty)
 			vty_out(vty, "  bmp import-vrf-view %s\n",
 				bib->name ? bib->name : VRF_DEFAULT_NAME);
 
+		if (bt->tls_cfg.cert_file && bt->tls_cfg.key_file)
+			vty_out(vty, "  bmp tls certificate %s key %s\n", bt->tls_cfg.cert_file,
+				bt->tls_cfg.key_file);
+		if (bt->tls_cfg.ca_file)
+			vty_out(vty, "  bmp tls ca-file %s\n", bt->tls_cfg.ca_file);
+
 		frr_each (bmp_listeners, &bt->listeners, bl)
-			vty_out(vty, "   bmp listener %pSU port %d\n", &bl->addr, bl->port);
+			vty_out(vty, "   bmp listener %pSU port %d%s\n", &bl->addr, bl->port,
+				bl->tls ? " tls" : "");
 
 		frr_each (bmp_actives, &bt->actives, ba) {
 			vty_out(vty, "  bmp connect %s port %u min-retry %u max-retry %u",
@@ -3880,9 +4245,8 @@ static int bmp_config_write(struct bgp *bgp, struct vty *vty)
 				ba->minretry, ba->maxretry);
 
 			if (ba->ifsrc)
-				vty_out(vty, " source-interface %s\n", ba->ifsrc);
-			else
-				vty_out(vty, "\n");
+				vty_out(vty, " source-interface %s", ba->ifsrc);
+			vty_out(vty, "%s\n", ba->tls ? " tls" : "");
 		}
 		vty_out(vty, " exit\n");
 	}
@@ -3903,6 +4267,10 @@ static int bgp_bmp_init(struct event_loop *tm)
 	install_element(BMP_NODE, &bmp_listener_cmd);
 	install_element(BMP_NODE, &no_bmp_listener_cmd);
 	install_element(BMP_NODE, &bmp_connect_cmd);
+	install_element(BMP_NODE, &bmp_tls_certificate_cmd);
+	install_element(BMP_NODE, &no_bmp_tls_certificate_cmd);
+	install_element(BMP_NODE, &bmp_tls_ca_cmd);
+	install_element(BMP_NODE, &no_bmp_tls_ca_cmd);
 	install_element(BMP_NODE, &bmp_acl_cmd);
 	install_element(BMP_NODE, &bmp_initiation_cmd);
 	install_element(BMP_NODE, &no_bmp_initiation_cmd);

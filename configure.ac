@@ -784,6 +784,8 @@ AC_ARG_ENABLE([bgp-vnc],
   AS_HELP_STRING([--disable-bgp-vnc],[turn off BGP VNC support]))
 AC_ARG_ENABLE([bgp-bmp],
   AS_HELP_STRING([--disable-bgp-bmp],[turn off BGP BMP support]))
+AC_ARG_ENABLE([bmp-tls],
+  AS_HELP_STRING([--disable-bmp-tls],[turn off BMP over TLS support (needs OpenSSL)]))
 AC_ARG_ENABLE([snmp],
   AS_HELP_STRING([--enable-snmp], [enable SNMP support for agentx]))
 AC_ARG_ENABLE([config_rollbacks],
@@ -2077,6 +2079,21 @@ case "${enable_bgp_bmp}" in
     fi
     ;;
 esac
+
+dnl BMP over TLS (draft-hmntsharma-grow-bmp-over-tls)
+if $bgpd_bmp && test "$enable_bmp_tls" != "no"; then
+  PKG_CHECK_MODULES([OPENSSL], [openssl >= 1.1.1], [
+    AC_DEFINE([HAVE_BMP_TLS], [1], [BMP over TLS support])
+  ], [
+    if test "$enable_bmp_tls" = "yes"; then
+      AC_MSG_ERROR([BMP over TLS requires OpenSSL >= 1.1.1.  Please install the OpenSSL -dev headers.])
+    fi
+    OPENSSL_CFLAGS=""
+    OPENSSL_LIBS=""
+  ])
+fi
+AC_SUBST([OPENSSL_CFLAGS])
+AC_SUBST([OPENSSL_LIBS])
 
 if test "$enable_version_build_config" != "no";then
   AC_DEFINE([ENABLE_VERSION_BUILD_CONFIG], [1], [Report build configs in show version])
