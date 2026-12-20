@@ -68,6 +68,93 @@ DEFINE_HOOK(bgp_packet_send,
  * @param type the packet type
  * @return the size of the stream
  */
+/*
+ * draft-choudhary-grow-bmp-bgp-msg-stats counters.
+ * A recognized type increments its own counter and the total. OPEN,
+ * CAPABILITY, and any other recognized type increment only the total.
+ * type 0 means the header named an unrecognized message type: total only.
+ */
+static void bgp_pdu_stats_add(struct peer *peer, uint8_t type, bool received)
+{
+	if (!peer)
+		return;
+
+	if (received)
+		atomic_fetch_add_explicit(&peer->bmp_pdu_total_rx, 1,
+					  memory_order_relaxed);
+	else
+		atomic_fetch_add_explicit(&peer->bmp_pdu_total_tx, 1,
+					  memory_order_relaxed);
+
+	switch (type) {
+	case BGP_MSG_UPDATE:
+		if (received)
+			atomic_fetch_add_explicit(&peer->bmp_pdu_update_rx, 1,
+						  memory_order_relaxed);
+		else
+			atomic_fetch_add_explicit(&peer->bmp_pdu_update_tx, 1,
+						  memory_order_relaxed);
+		break;
+	case BGP_MSG_KEEPALIVE:
+		if (received)
+			atomic_fetch_add_explicit(&peer->bmp_pdu_keepalive_rx, 1,
+						  memory_order_relaxed);
+		else
+			atomic_fetch_add_explicit(&peer->bmp_pdu_keepalive_tx, 1,
+						  memory_order_relaxed);
+		break;
+	case BGP_MSG_NOTIFY:
+		if (received)
+			atomic_fetch_add_explicit(&peer->bmp_pdu_notification_rx,
+						  1, memory_order_relaxed);
+		else
+			atomic_fetch_add_explicit(&peer->bmp_pdu_notification_tx,
+						  1, memory_order_relaxed);
+		break;
+	case BGP_MSG_ROUTE_REFRESH:
+		if (received)
+			atomic_fetch_add_explicit(&peer->bmp_pdu_refresh_rx, 1,
+						  memory_order_relaxed);
+		else
+			atomic_fetch_add_explicit(&peer->bmp_pdu_refresh_tx, 1,
+						  memory_order_relaxed);
+		break;
+	default:
+		break;
+	}
+}
+
+void bgp_pdu_stats_received(struct peer *peer, uint8_t type)
+{
+	bgp_pdu_stats_add(peer, type, true);
+}
+
+void bgp_pdu_stats_sent(struct peer *peer, uint8_t type)
+{
+	bgp_pdu_stats_add(peer, type, false);
+}
+
+void bgp_pdu_stats_reset(struct peer *peer)
+{
+	if (!peer)
+		return;
+
+	atomic_store_explicit(&peer->bmp_pdu_update_rx, 0, memory_order_relaxed);
+	atomic_store_explicit(&peer->bmp_pdu_update_tx, 0, memory_order_relaxed);
+	atomic_store_explicit(&peer->bmp_pdu_keepalive_rx, 0,
+			      memory_order_relaxed);
+	atomic_store_explicit(&peer->bmp_pdu_keepalive_tx, 0,
+			      memory_order_relaxed);
+	atomic_store_explicit(&peer->bmp_pdu_notification_rx, 0,
+			      memory_order_relaxed);
+	atomic_store_explicit(&peer->bmp_pdu_notification_tx, 0,
+			      memory_order_relaxed);
+	atomic_store_explicit(&peer->bmp_pdu_refresh_rx, 0, memory_order_relaxed);
+	atomic_store_explicit(&peer->bmp_pdu_refresh_tx, 0, memory_order_relaxed);
+	atomic_store_explicit(&peer->bmp_pdu_total_rx, 0, memory_order_relaxed);
+	atomic_store_explicit(&peer->bmp_pdu_total_tx, 0, memory_order_relaxed);
+}
+
 int bgp_packet_set_marker(struct stream *s, uint8_t type)
 {
 	int i;
@@ -850,6 +937,9 @@ static void bgp_write_notify(struct peer_connection *connection)
 
 	/* Type should be notify. */
 	atomic_fetch_add_explicit(&peer->notify_out, 1, memory_order_relaxed);
+	/* Count the PDU only when the complete NOTIFICATION was written. */
+	if ((size_t)ret == stream_get_endp(s))
+		bgp_pdu_stats_sent(peer, BGP_MSG_NOTIFY);
 
 	/* Double start timer. */
 	peer->v_start *= 2;

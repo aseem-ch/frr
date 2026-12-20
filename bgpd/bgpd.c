@@ -9949,6 +9949,8 @@ int peer_clear(struct peer *peer, struct listnode **nnode)
 					BGP_NOTIFY_CEASE_ADMIN_RESET);
 		else
 			bgp_session_reset_safe(peer, nnode);
+		/* Operator clear resets the BMP PDU counters (draft §7). */
+		bgp_pdu_stats_reset(peer);
 	}
 	return 0;
 }
@@ -10014,8 +10016,10 @@ int peer_clear_soft(struct peer *peer, afi_t afi, safi_t safi,
 		}
 	}
 
-	if (stype == BGP_CLEAR_MESSAGE_STATS)
+	if (stype == BGP_CLEAR_MESSAGE_STATS) {
 		peer_reset_message_stats(peer);
+		bgp_pdu_stats_reset(peer);
+	}
 
 	if (stype == BGP_CLEAR_CAPABILITIES)
 		peer_clear_capabilities(peer, afi, safi);

@@ -2274,6 +2274,40 @@ static void bmp_stats_peer(struct peer *peer, struct bmp_targets *bt)
 	bmp_stat_put_u64(s, &count, BMP_STATS_SIZE_ADJ_RIB_IN, peer->stat_pfx_adj_rib_in);
 	bmp_stat_put_u64(s, &count, BMP_STATS_SIZE_LOC_RIB, peer->stat_pfx_loc_rib);
 
+	/* Loc-RIB is not a BGP neighbor; draft §5.3 forbids these counters. */
+	if (peer_type_flag != BMP_PEER_TYPE_LOC_RIB_INSTANCE) {
+		bmp_stat_put_u64(s, &count, BMP_STATS_PDU_UPDATE_RX,
+				 atomic_load_explicit(&peer->bmp_pdu_update_rx,
+						      memory_order_relaxed));
+		bmp_stat_put_u64(s, &count, BMP_STATS_PDU_UPDATE_TX,
+				 atomic_load_explicit(&peer->bmp_pdu_update_tx,
+						      memory_order_relaxed));
+		bmp_stat_put_u32(s, &count, BMP_STATS_PDU_KEEPALIVE_RX,
+				 atomic_load_explicit(&peer->bmp_pdu_keepalive_rx,
+						      memory_order_relaxed));
+		bmp_stat_put_u32(s, &count, BMP_STATS_PDU_KEEPALIVE_TX,
+				 atomic_load_explicit(&peer->bmp_pdu_keepalive_tx,
+						      memory_order_relaxed));
+		bmp_stat_put_u32(s, &count, BMP_STATS_PDU_NOTIFICATION_RX,
+				 atomic_load_explicit(&peer->bmp_pdu_notification_rx,
+						      memory_order_relaxed));
+		bmp_stat_put_u32(s, &count, BMP_STATS_PDU_NOTIFICATION_TX,
+				 atomic_load_explicit(&peer->bmp_pdu_notification_tx,
+						      memory_order_relaxed));
+		bmp_stat_put_u32(s, &count, BMP_STATS_PDU_REFRESH_RX,
+				 atomic_load_explicit(&peer->bmp_pdu_refresh_rx,
+						      memory_order_relaxed));
+		bmp_stat_put_u32(s, &count, BMP_STATS_PDU_REFRESH_TX,
+				 atomic_load_explicit(&peer->bmp_pdu_refresh_tx,
+						      memory_order_relaxed));
+		bmp_stat_put_u64(s, &count, BMP_STATS_PDU_TOTAL_RX,
+				 atomic_load_explicit(&peer->bmp_pdu_total_rx,
+						      memory_order_relaxed));
+		bmp_stat_put_u64(s, &count, BMP_STATS_PDU_TOTAL_TX,
+				 atomic_load_explicit(&peer->bmp_pdu_total_tx,
+						      memory_order_relaxed));
+	}
+
 	stream_putl_at(s, count_pos, count);
 
 	len = stream_get_endp(s);
